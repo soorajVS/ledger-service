@@ -114,7 +114,7 @@ derives an account's balance per currency.
   transaction and its entries are written in a single database transaction.
 - **Entries keep their order.** SQL rows have no inherent order, so each entry stores its `line_no`
   and `(transaction_id, line_no)` is its primary key.
-- **Idempotent writes with `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING RETURNING id`.**
+- **Idempotent writes with `INSERT ... ON CONFLICT (idempotency_key) DO NOTHING`.**
   The `UNIQUE` constraint is the guarantee; `ON CONFLICT` changes how a duplicate is reported.
   A plain insert would fail with a unique violation, which in Postgres aborts the whole database
   transaction (so the existing row cannot be read back), matches any unique constraint rather than

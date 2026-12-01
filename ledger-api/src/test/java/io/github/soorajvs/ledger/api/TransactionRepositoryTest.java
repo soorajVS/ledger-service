@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
-import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 
 import java.time.Instant;
@@ -161,9 +160,27 @@ class TransactionRepositoryTest {
 
     @Test
     void duplicateIdempotencyKeyIsRejectedAndOriginalIsUntouched() {
-        // Current contract: plain INSERT, so the UNIQUE constraint rejects the duplicate.
-        // When you add ON CONFLICT (step 2.3), change this test to whatever save() should then
-        // report (e.g. a boolean / the existing transaction) — the "original untouched" checks stay.
+        // ON CONFLICT DO NOTHING: save() reports false and writes neither the row nor its entries.
+        Transaction original = new Transaction(UUID.randomUUID(), "evt_dup", List.of(
+                new Entry("another:one", -1, USD),
+                new Entry("someone:else", 1, USD)
+        ), CREATED_AT);
+        Transaction duplicate = new Transaction(UUID.randomUUID(), "evt_dup", List.of(
+                new Entry("someone:else", 1, USD),
+                new Entry("another:one", -1, USD)
+        ), CREATED_AT);
+
+        repository.save(original);
+        assertFalse(repository.save(duplicate));
+
+        assertEquals(1, countTransactions());
+        assertEquals(0, countEntries(duplicate.id()));
+        assertEquals(original, load(original.id()));
+    }
+
+    @Test
+    void duplicateIdempotencyKeyWithDifferentEntriesOrderisRejectedAndOriginalIsUntouched() {
+        // ON CONFLICT DO NOTHING: save() reports false and writes neither the row nor its entries.
         Transaction original = twoEntryTransaction("evt_dup");
         Transaction duplicate = new Transaction(UUID.randomUUID(), "evt_dup", List.of(
                 new Entry("someone:else", 1, USD),
@@ -171,11 +188,68 @@ class TransactionRepositoryTest {
         ), CREATED_AT);
 
         repository.save(original);
-        assertThrows(DataIntegrityViolationException.class, () -> repository.save(duplicate));
+        assertFalse(repository.save(duplicate));
 
         assertEquals(1, countTransactions());
         assertEquals(0, countEntries(duplicate.id()));
         assertEquals(original, load(original.id()));
+    }
+
+    @Test
+    void saveReturnsTrueForNewTransaction() {
+        assertTrue(repository.save(twoEntryTransaction("evt_new")));
+    }
+
+    @Test
+    void findByIdempotencyKeyReturnsSavedTransactionWithEntries() {
+        Transaction transaction = twoEntryTransaction("evt_key");
+
+        repository.save(transaction);
+
+        assertEquals(Optional.of(transaction), repository.findByIdempotencyKey("evt_key"));
+    }
+
+    @Test
+    void findByIdempotencyKeyForUnknownKeyReturnsEmpty() {
+        repository.save(twoEntryTransaction("evt_present"));
+
+        assertTrue(repository.findByIdempotencyKey("evt_absent").isEmpty());
+    }
+
+    @Test
+    void findByIdempotencyKeyReturnsOnlyTheMatchingTransaction() {
+        Transaction first = twoEntryTransaction("evt_1");
+        Transaction second = new Transaction(UUID.randomUUID(), "evt_2", List.of(
+                new Entry("customer:99", 700, USD),
+                new Entry("merchant:1", -700, USD)
+        ), CREATED_AT);
+
+        repository.save(first);
+        repository.save(second);
+
+        assertEquals(Optional.of(first), repository.findByIdempotencyKey("evt_1"));
+        assertEquals(Optional.of(second), repository.findByIdempotencyKey("evt_2"));
+    }
+
+    @Test
+    void findByIdempotencyKeyReturnsOriginalAfterRejectedDuplicate() {
+        Transaction original = twoEntryTransaction("evt_dup");
+        Transaction duplicate = new Transaction(UUID.randomUUID(), "evt_dup", List.of(
+                new Entry("someone:else", 1, USD),
+                new Entry("another:one", -1, USD)
+        ), CREATED_AT);
+
+        repository.save(original);
+        repository.save(duplicate);
+
+        assertEquals(Optional.of(original), repository.findByIdempotencyKey("evt_dup"));
+    }
+
+    @Test
+    void findByIdempotencyKeyIsCaseSensitive() {
+        repository.save(twoEntryTransaction("evt_Case"));
+
+        assertTrue(repository.findByIdempotencyKey("evt_case").isEmpty());
     }
 
     // --- helpers ---
